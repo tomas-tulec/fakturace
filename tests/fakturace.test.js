@@ -48,7 +48,8 @@ Module._load = function (request, parent, isMain) {
   return originalLoad.call(this, request, parent, isMain);
 };
 
-const counter = require('../netlify/functions/faktura-cislo.js');
+const counterModule = require('../netlify/functions/faktura-cislo.js');
+const counter = { handler: counterModule._test.createHandler(() => new Date('2026-10-08T10:00:00Z')) };
 const history = require('../netlify/functions/faktura-historie.js');
 const reservation = require('../netlify/functions/google-drive-rezervace.js');
 const googleConfig = require('../netlify/functions/google-config.js');
@@ -60,6 +61,7 @@ process.env.URL = 'https://example.test';
 function event(httpMethod, body) {
   return {
     httpMethod,
+    queryStringParameters: { rok: '2026' },
     headers: { 'x-faktura-token': 'test-token', origin: 'https://example.test' },
     body: body === undefined ? undefined : JSON.stringify(body),
   };
@@ -327,4 +329,36 @@ test('klient zachovává oddělené stažení a nejmenší rozsah drive.file', (
   assert.match(html, /TEST_Faktura_999001_NEHRADIT\.pdf/);
   assert.doesNotMatch(html, /google\.picker|setOAuthToken|apis\.google\.com\/js\/api\.js/);
   assert.match(html, /appProperties:\{ttfKind:'invoice-folder'\}/);
+});
+
+
+test('new year starts at 270001 without modifying 2026 history or assignments', async () => {
+  reset({version:2,next:260193,assignments:[{id:'old-invoice-192',number:260192,fingerprint:fingerprintA}]});
+  memory.set('faktura/260192',{data:{cislo:'260192',datumVystaveni:'2026-12-31'},etag:'old-row'});
+  const before=clone(memory.get('citac').data);
+  const handler=counterModule._test.createHandler(() => new Date('2026-12-31T23:00:01Z'));
+  assert.equal(counterModule._test.currentPragueYear(new Date('2026-12-31T22:59:59Z')),2026);
+  assert.equal(json(await handler(event('GET'))).dalsi,270001);
+  assert.deepEqual(memory.get('citac').data,before);
+  assert.equal(json(await handler(event('POST',{requestId:'old-invoice-192',fingerprint:fingerprintA,ocekavane:260192}))).cislo,260192);
+  const stale=await handler(event('POST',{requestId:'new-stale-2027',fingerprint:fingerprintB,ocekavane:260193}));
+  assert.equal(stale.statusCode,409);assert.equal(json(stale).dalsi,270001);
+  const invalid=await handler(event('POST',{requestId:'new-wrong-2027',fingerprint:fingerprintB,rucni:260193}));assert.equal(invalid.statusCode,400);
+  const first=await handler(event('POST',{requestId:'new-invoice-2027',fingerprint:fingerprintB,ocekavane:270001}));
+  assert.equal(json(first).cislo,270001);
+  assert.equal(json(await handler(event('GET'))).dalsi,270002);
+  assert.deepEqual(memory.get('faktura/260192').data,{cislo:'260192',datumVystaveni:'2026-12-31'});
+  assert.equal(memory.get('citac').data.assignments[0].number,260192);
+});
+
+test('next number respects existing 2027 invoice and tombstone', async () => {
+  reset(260193);
+  memory.set('faktura/270004',{data:{cislo:'270004',deleted:true},etag:'deleted'});
+  const handler=counterModule._test.createHandler(() => new Date('2027-01-01T10:00:00Z'));
+  assert.equal(json(await handler(event('GET'))).dalsi,270005);
+});
+
+test('next year repeats annual rollover and ignores previous numbers', async () => {
+  reset(270193);const handler=counterModule._test.createHandler(() => new Date('2028-01-01T00:00:00Z'));
+  assert.equal(json(await handler(event('GET'))).dalsi,280001);
 });

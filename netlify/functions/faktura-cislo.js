@@ -50,18 +50,29 @@ function isRealInvoiceNumber(value) {
 }
 
 // Historie a záznamy přidělení chrání návaznost i při chybném testovacím čítači.
-async function nextRealNumber(store, state) {
+function currentPragueYear(now = new Date()) {
+  return Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Prague', year: 'numeric' }).format(now));
+}
+function seriesBase(year) {
+  if (!Number.isInteger(year) || year < 2026 || year >= 2099) throw new Error('Unsupported invoice year.');
+  return (year % 100) * 10000;
+}
+function inYearSeries(value, year) {
+  const n = Number(value), base = seriesBase(year);
+  return isRealInvoiceNumber(n) && n > base && n < base + 10000;
+}
+async function nextRealNumber(store, state, year) {
   const history = await store.get(HISTORY_KEY, { type: 'json' });
-  let next = INIT_VALUE;
-  if (isRealInvoiceNumber(state.next)) next = Math.max(next, state.next);
+  let next = year === 2026 ? INIT_VALUE : seriesBase(year) + 1;
+  if (inYearSeries(state.next, year)) next = Math.max(next, state.next);
   const invoices = Array.isArray(history) ? history : [];
   for (const invoice of invoices) {
-    if (invoice && isRealInvoiceNumber(invoice.cislo)) {
+    if (invoice && inYearSeries(invoice.cislo, year)) {
       next = Math.max(next, Number(invoice.cislo) + 1);
     }
   }
   for (const assignment of state.assignments) {
-    if (assignment && isRealInvoiceNumber(assignment.number)) {
+    if (assignment && inYearSeries(assignment.number, year)) {
       next = Math.max(next, Number(assignment.number) + 1);
     }
   }
@@ -69,8 +80,9 @@ async function nextRealNumber(store, state) {
   const { blobs } = await store.list({ prefix: INVOICE_PREFIX });
   for (const blob of blobs) {
     const number = blob.key.slice(INVOICE_PREFIX.length);
-    if (isRealInvoiceNumber(number)) next = Math.max(next, Number(number) + 1);
+    if (inYearSeries(number, year)) next = Math.max(next, Number(number) + 1);
   }
+  if (!inYearSeries(next, year)) throw new Error('Annual invoice sequence exhausted.');
   return next;
 }
 
@@ -94,7 +106,7 @@ function validFingerprint(value) {
   return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 }
 
-exports.handler = async function (event) {
+function createHandler(now = () => new Date()) { return async function (event) {
   connectLambda(event);
   const headers = corsHeaders(event);
 
@@ -105,10 +117,11 @@ exports.handler = async function (event) {
 
   try {
     const store = getStore('faktury');
+    const year = currentPragueYear(now());
 
     if (event.httpMethod === 'GET') {
       const { state } = await readState(store);
-      const next = await nextRealNumber(store, state);
+      const next = await nextRealNumber(store, state, year);
       return { statusCode: 200, headers, body: JSON.stringify({ dalsi: next }) };
     }
 
@@ -148,7 +161,11 @@ exports.handler = async function (event) {
           return { statusCode: 200, headers, body: JSON.stringify({ cislo: existing.number, opakovani: true }) };
         }
 
-        const current = await nextRealNumber(store, state);
+        // Repeated assignments above remain valid across the New Year.
+        if (manual !== null && !inYearSeries(manual, year)) {
+          return { statusCode: 400, headers, body: JSON.stringify({ error: 'Číslo nové faktury musí odpovídat číselné řadě aktuálního roku.' }) };
+        }
+        const current = await nextRealNumber(store, state, year);
         if (manual === null && expected !== null && expected !== current) {
           return {
             statusCode: 409,
@@ -186,7 +203,8 @@ exports.handler = async function (event) {
   } catch (err) {
     return { statusCode: 500, headers, body: JSON.stringify({ error: 'Chyba serveru.', detail: String((err && err.message) || err) }) };
   }
-};
+}; }
+exports.handler = createHandler();
 
 // Export čistých funkcí usnadňuje lokální regresní testy bez přístupu k produkčním datům.
-exports._test = { normalizeState, isRealInvoiceNumber, validRequestId, validFingerprint };
+exports._test = { normalizeState, isRealInvoiceNumber, validRequestId, validFingerprint, createHandler, currentPragueYear };

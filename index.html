@@ -3114,6 +3114,10 @@ var qrcode = function() {
       window.alert('Vyplňte datum vystavení a datum splatnosti.');
       return;
     }
+    if(editingInvoiceNumber === null && assignedInvoiceNumber === null && (fieldRaw.length !== 6 || fieldRaw.slice(0,2) !== el('f-iss').value.slice(2,4))){
+      window.alert('Rok číselné řady nesouhlasí s datem vystavení. Zkontrolujte datum a číslo nové faktury.');
+      return;
+    }
     if(editingInvoiceNumber !== null && fieldNum !== editingInvoiceNumber){
       window.alert('Při opravě musí zůstat původní číslo faktury. Pro novou fakturu použijte tlačítko „Nová faktura“.');
       return;
