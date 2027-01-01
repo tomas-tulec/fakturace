@@ -70,6 +70,27 @@ async function listInvoices(store, year) {
     .sort((a, b) => Number(b.cislo) - Number(a.cislo));
 }
 
+// Authenticated, read-only snapshot. No OAuth, Google credentials, or other stores.
+async function archiveYear(store, year) {
+  const prefix = year.slice(2);
+  const belongs = invoice => invoice && (String(invoice.datumVystaveni || '').slice(0,4) === year || String(invoice.cislo || '').slice(0,2) === prefix);
+  const legacy = (await legacyInvoices(store)).filter(belongs);
+  const { blobs } = await store.list({ prefix: PREFIX });
+  const records = await Promise.all(blobs.map(async blob => {
+    const data = await store.get(blob.key, {type:'json'});
+    if (!data) throw new Error('Záznam nelze načíst: ' + blob.key);
+    return {key:blob.key,data};
+  }));
+  const state = await store.get('citac', {type:'json'});
+  const exports = await store.get('google-drive-exporty', {type:'json'});
+  const rows = new Map(legacy.map(invoice=>[String(invoice.cislo),invoice]));
+  for(const record of records) if(record.data.cislo) rows.set(String(record.data.cislo),record.data);
+  const faktury = Array.from(rows.values()).filter(invoice=>!invoice.deleted && String(invoice.datumVystaveni || '').slice(0,4)===year).sort((a,b)=>Number(b.cislo)-Number(a.cislo));
+  return {version:1,rok:year,casZalohy:new Date().toISOString(),faktury,staraHistorie:legacy,
+    zdrojoveZaznamy:records.filter(record=>belongs(record.data)),
+    citac:state,
+    exporty:Object.fromEntries(Object.entries(exports || {}).filter(([,value])=>value && !value.test && String(value.invoiceNumber).slice(0,2)===prefix))};
+}
 function reply(statusCode, headers, data) {
   return { statusCode, headers, body: JSON.stringify(data) };
 }
@@ -85,6 +106,7 @@ exports.handler = async function (event) {
     const year = (event.queryStringParameters && event.queryStringParameters.rok) || String(new Date().getFullYear());
     if (!/^20\d{2}$/.test(year)) return reply(400, headers, { error: 'Neplatný rok historie.' });
     if (event.httpMethod === 'GET') {
+      if (event.queryStringParameters && event.queryStringParameters.zaloha === '1') return reply(200, headers, await archiveYear(store, year));
       return reply(200, headers, { faktury: await listInvoices(store, year), rok: year });
     }
     if (event.httpMethod !== 'POST' && event.httpMethod !== 'DELETE') {

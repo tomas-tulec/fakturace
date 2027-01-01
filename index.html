@@ -394,8 +394,13 @@ www.tulectrendfoto.cz</div>
 <div class="hist-overlay" id="hist-overlay" hidden>
   <div class="hist-panel">
     <div class="hist-head">
-      <span>Historie faktur za aktuální rok</span>
+      <span>Historie faktur</span>
       <button type="button" id="hist-close" aria-label="Zavřít historii">✕</button>
+    </div>
+    <div style="padding:12px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;border-bottom:1px solid #ddd">
+      <label for="hist-year">Rok:</label><select id="hist-year" aria-label="Rok historie"></select>
+      <button type="button" id="hist-backup">Stáhnout zálohu roku (JSON)</button>
+      <span id="hist-backup-status" role="status" aria-live="polite"></span>
     </div>
     <div class="hist-body" id="hist-body">
       <div class="hist-empty">Načítám…</div>
@@ -3694,15 +3699,42 @@ var qrcode = function() {
   });
 
   /* ---------- historie ---------- */
+  function initHistoryYears(){
+    var select=el('hist-year');
+    var current = Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Prague',year:'numeric'}).format(new Date()));
+    select.innerHTML='';
+    for(var year=current;year>=2026;year--){
+      var option=document.createElement('option');option.value=String(year);option.textContent=String(year);select.appendChild(option);
+    }
+    select.value=String(current);
+  }
   function openHistory(){
     el('hist-overlay').hidden = false;
-    var body = el('hist-body');
-    body.innerHTML = '<div class="hist-empty">Načítám…</div>';
-    callFn(API.historie + '?rok=' + new Date().getFullYear(), 'GET').then(function(json){
-      renderHistoryList(json.faktury || []);
+    initHistoryYears();
+    el('hist-backup-status').textContent='';
+    loadHistoryYear();
+  }
+  function loadHistoryYear(){
+    var year=el('hist-year').value;
+    var body=el('hist-body');
+    body.innerHTML='<div class="hist-empty">Načítám…</div>';
+    callFn(API.historie+'?rok='+year,'GET').then(function(json){
+      if(el('hist-year').value===year) renderHistoryList(json.faktury || []);
     }).catch(function(){
-      body.innerHTML = '<div class="hist-empty">Historii se nepodařilo načíst (offline nebo chyba serveru).</div>';
+      if(el('hist-year').value===year) body.innerHTML='<div class="hist-empty">Historii se nepodařilo načíst (offline nebo chyba serveru).</div>';
     });
+  }
+  function downloadHistoryBackup(){
+    var year=el('hist-year').value,status=el('hist-backup-status'),btn=el('hist-backup');
+    btn.disabled=true;status.textContent='Připravuji zálohu…';
+    callFn(API.historie+'?rok='+year+'&zaloha=1','GET').then(function(json){
+      if(json.rok!==year || !Array.isArray(json.faktury) || !Array.isArray(json.zdrojoveZaznamy)) throw Error('Neplatná záloha');
+      var blob=new Blob([JSON.stringify(json,null,2)],{type:'application/json;charset=utf-8'});
+      var url=URL.createObjectURL(blob),a=document.createElement('a');
+      a.href=url;a.download='Fakturace-zaloha-'+year+'.json';document.body.appendChild(a);a.click();a.remove();
+      setTimeout(function(){URL.revokeObjectURL(url);},60000);
+      status.textContent='Připraveno: '+json.faktury.length+' faktur, '+json.zdrojoveZaznamy.length+' zdrojových záznamů.';
+    }).catch(function(){status.textContent='Zálohu se nepodařilo vytvořit. Zkuste to znovu.';}).finally(function(){btn.disabled=false;});
   }
   function closeHistory(){
     el('hist-overlay').hidden = true;
@@ -3735,8 +3767,9 @@ var qrcode = function() {
         if(remove.disabled) return;
         if(!window.confirm('Opravdu chcete smazat fakturu č. ' + f.cislo + ' z historie? Tuto akci nelze vrátit.')) return;
         remove.disabled = true;
-        callFn(API.historie + '?rok=' + new Date().getFullYear(), 'DELETE', {cislo: String(f.cislo)}).then(function(json){
-          renderHistoryList(json.faktury || []);
+        var year=el('hist-year').value;
+        callFn(API.historie + '?rok=' + year, 'DELETE', {cislo: String(f.cislo)}).then(function(json){
+          if(el('hist-year').value===year) renderHistoryList(json.faktury || []);
         }).catch(function(){
           remove.disabled = false;
           window.alert('Historii se nepodařilo načíst (offline nebo chyba serveru).');
@@ -3767,6 +3800,8 @@ var qrcode = function() {
   }
 
   el('btn-history').addEventListener('click', openHistory);
+  el('hist-year').addEventListener('change', function(){el('hist-backup-status').textContent='';loadHistoryYear();});
+  el('hist-backup').addEventListener('click',downloadHistoryBackup);
   el('hist-close').addEventListener('click', closeHistory);
   el('hist-overlay').addEventListener('click', function(e){
     if(e.target === el('hist-overlay')) closeHistory();
